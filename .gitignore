@@ -1,0 +1,18 @@
+# .NET
+bin/
+obj/
+*.user
+api/keys/
+
+# Node
+node_modules/
+dist/
+web/.env
+web/.env.local
+
+# Docker
+.env
+
+# IDE
+.vs/
+.vscode/

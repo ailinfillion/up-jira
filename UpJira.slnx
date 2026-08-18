@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/api/">
+    <Project Path="api/UpJira.Api.csproj" />
+  </Folder>
+  <Folder Name="/mcp-server/">
+    <Project Path="mcp-server/UpJira.McpServer.csproj" />
+  </Folder>
+</Solution>
