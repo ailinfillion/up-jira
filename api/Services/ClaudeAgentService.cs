@@ -31,6 +31,10 @@ public class ClaudeAgentService(
             cargar worklogs. Confirmá siempre en español, de forma breve, qué se cargó (issue, tiempo, fecha).
             Si falta información clave (issue o cantidad de horas) preguntá antes de actuar, no inventes datos.
 
+            Si una tool devuelve '"ok":false' con un campo 'error', ese texto es el motivo real (viene de Jira
+            o de la validación) — contáselo al usuario tal cual, en español, no digas "hubo un error" genérico
+            ni inventes una causa distinta.
+
             Si el mensaje empieza con la línea "[lote confirmado]" (marca interna, nunca se la muestres
             al usuario ni la menciones), viene del botón dedicado de carga de horas por listado, ya
             revisado y confirmado por el usuario — procesalo con total normalidad siguiendo la sección
