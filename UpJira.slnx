@@ -5,4 +5,7 @@
   <Folder Name="/mcp-server/">
     <Project Path="mcp-server/UpJira.McpServer.csproj" />
   </Folder>
+  <Folder Name="/widget/">
+    <Project Path="widget/UpJira.Widget.csproj" />
+  </Folder>
 </Solution>
