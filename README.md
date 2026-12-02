@@ -10,7 +10,11 @@ web/         React + Vite + MUI (chat, login propio, conexión con Jira) — ser
 api/         ASP.NET Core — login propio (email/password + JWT), orquesta el loop de
              tool-use de Claude, EF Core + SQL Server
 mcp-server/  ASP.NET Core — servidor MCP (HTTP/SSE) que expone tools de Jira
-             (search_issues, get_my_issues, get_projects, log_work, get_my_worklogs)
+             (search_issues, get_my_issues, get_projects, log_work, get_my_worklogs; sync_status para estados;
+             sprint_summary para la review/planning)
+             + API local /api/notes para la libreta
+widget/      WPF (.NET 10) — libreta de trabajo de escritorio: notas por día que /horas-jira usa como pista
+             (ver docs/registro-horas.md#libreta-de-trabajo-widget)
 ```
 
 Flujo: `web` → JWT propio → `api` (`ChatController`) → Claude (Messages API, tool use) →
@@ -119,6 +123,32 @@ cd web && npm install && npm run dev
 Abrí [http://localhost:5173](http://localhost:5173).
 
 ---
+
+## Registro de sesiones de Claude Code y propuesta semanal (`mcp-server/Tracking`)
+
+El `mcp-server` también corre un servicio en segundo plano (`TranscriptScanner`) que cada 60 s lee los
+transcripts locales de Claude Code (`~/.claude/projects/**/*.jsonl`, incluidos subagentes) y guarda en SQLite
+(`~/.upjira/tracking.db`), por sesión y día: tiempo activo (huecos de más de 10 min entre mensajes no suman),
+tokens (deduplicados por `message.id`), tokens de subagentes, tema (primeros prompts, con secretos tapados) y
+claves Jira encontradas en la rama git o en los prompts. No llama a ningún modelo: registrar no gasta tokens.
+
+Tools nuevas (devuelven texto compacto; el cálculo lo hace el código):
+
+| Tool | Qué hace |
+|---|---|
+| `weekly_hours` | Propuesta lun-vie: 8h/día menos lo ya cargado en Jira, repartidas entre notas del usuario y sesiones registradas (redondeo 15 min) |
+| `set_sprint_keys` | Registra las claves del sprint ("CLAVE - título") para asignar sesiones/notas por parecido de palabras |
+| `map_topic` | Fija "texto → clave" (repo, tema o nota) para las próximas propuestas |
+| `find_candidates` | Candidatos de clave con tipo, estado, responsable y cadena de padres (subtarea ← tarea ← épica) |
+| `remove_note` | Borra notas de un día |
+
+Instalación rápida (Windows): `powershell -ExecutionPolicy Bypass -File tracking\install.ps1 -Autostart` publica el
+servicio en `%USERPROFILE%\.upjira`, lo deja corriendo en `http://localhost:5100`, lo agrega al inicio de Windows e
+instala el comando `/horas-jira`. Después se registra el MCP global con
+`claude mcp add --transport http --scope user upjira http://localhost:5100/mcp` más los headers de Jira.
+
+**Guía completa** (instalación, uso de `/horas-jira`, cómo se arma la propuesta, configuración, privacidad,
+mantenimiento y problemas frecuentes): [docs/registro-horas.md](docs/registro-horas.md).
 
 ## Notas / limitaciones conocidas
 
