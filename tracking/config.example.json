@@ -1,0 +1,23 @@
+{
+  "Tracking": {
+    "JiraProjects": [ "PROY" ],
+    "DailyMinutes": 480,
+    "DefaultNoteMinutes": 60,
+    "IdleGapMinutes": 10
+  },
+  "Report": {
+    "Title": "Review y planning",
+    "BrandName": "Mi empresa",
+    "LogoPath": "C:\\Users\\<usuario>\\.upjira\\logo.png",
+    "TeamName": "Mi equipo",
+    "TeamInitials": "ME",
+    "AccentColor": "#2563eb",
+    "AccentSoftColor": "#e8effd",
+    "AccentColorDark": "#7aa2f7",
+    "AccentSoftColorDark": "#1f2a44",
+    "TitleFont": "Inter",
+    "TextFont": "Inter",
+    "FontsStylesheetUrl": "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap",
+    "FooterText": "Uso interno · Mi equipo · datos de Jira"
+  }
+}
