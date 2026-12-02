@@ -12,6 +12,11 @@ public class JiraRequestContext(IHttpContextAccessor httpContextAccessor)
     public string Email => GetRequiredHeader(EmailHeader);
     public string ApiToken => GetRequiredHeader(ApiTokenHeader);
 
+    // Las tools de registro de horas funcionan sin Jira; con esto deciden si además consultan lo ya cargado.
+    public bool HasCredentials =>
+        httpContextAccessor.HttpContext?.Request.Headers is { } headers &&
+        new[] { SiteUrlHeader, EmailHeader, ApiTokenHeader }.All(h => !string.IsNullOrWhiteSpace(headers[h]));
+
     private string GetRequiredHeader(string name)
     {
         var context = httpContextAccessor.HttpContext

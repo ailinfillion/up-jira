@@ -12,6 +12,18 @@ public record JiraWorklogEntry(string IssueKey, string TimeSpent, long TimeSpent
 public record JiraSubtaskSummary(string Key, string Summary, string? Status, string? IssueType);
 public record JiraSubtaskCreateResult(string Key, string Summary, bool WasCreated);
 public record JiraIssueTypeSummary(string Id, string Name);
+public record JiraIssueRef(string Key, string? Summary, string? IssueType);
+public record JiraWorkItem(
+    string Key, string Summary, string? Status, string? StatusCategory, string? IssueType, JiraIssueRef? Parent,
+    long OriginalEstimateSeconds, long TimeSpentSeconds);
+public record JiraTransition(string Id, string Name, string? ToStatus, string? ToCategory);
+public record JiraIssueContext(string Key, string Summary, string? Status, string? IssueType, string? Assignee, JiraIssueRef? Parent);
+public record JiraSprint(long Id, string Name, string State, DateOnly? Start, DateOnly? End);
+// Para el resumen de sprint: estimación y tiempo empleado agregados (la HU suma los de sus subtareas).
+public record JiraSprintItem(
+    string Key, string Summary, string? Status, string? StatusCategory, string? IssueType, bool IsSubtask, JiraIssueRef? Parent,
+    string? AssigneeAccountId, string? Assignee, long OriginalEstimateSeconds, long TimeSpentSeconds,
+    IReadOnlyList<JiraSprint> Sprints);
 
 public class JiraClient(IHttpClientFactory httpClientFactory, JiraRequestContext requestContext)
 {
@@ -112,6 +124,67 @@ public class JiraClient(IHttpClientFactory httpClientFactory, JiraRequestContext
         return (totalHours, entries);
     }
 
+    // Minutos ya cargados por el usuario actual en un rango, por día. Una sola búsqueda JQL para todo el rango
+    // (en vez de una por día) y después los worklogs de cada issue encontrado.
+    public async Task<Dictionary<DateOnly, int>> GetMyLoggedMinutesByDayAsync(DateOnly from, DateOnly to, CancellationToken ct)
+    {
+        var myAccountId = await GetMyAccountIdAsync(ct);
+        var jql = $"worklogAuthor = currentUser() AND worklogDate >= \"{from:yyyy-MM-dd}\" AND worklogDate <= \"{to:yyyy-MM-dd}\"";
+        var issues = await SearchIssuesAsync(jql, 100, ct);
+
+        var minutesByDay = new Dictionary<DateOnly, int>();
+        foreach (var issue in issues)
+        {
+            foreach (var worklog in await GetIssueWorklogsAsync(issue.Key, ct))
+            {
+                if (worklog.AuthorAccountId != myAccountId || worklog.Started is null || worklog.Started.Length < 10) continue;
+                if (!DateOnly.TryParseExact(worklog.Started[..10], "yyyy-MM-dd", out var day) || day < from || day > to) continue;
+                minutesByDay[day] = minutesByDay.GetValueOrDefault(day) + (int)(worklog.TimeSpentSeconds / 60);
+            }
+        }
+        return minutesByDay;
+    }
+
+    // Búsqueda con contexto para decidir dónde cargar: tipo, estado, responsable y padre de cada issue, más el
+    // padre del padre (subtarea → tarea → épica) resuelto en una segunda búsqueda agrupada.
+    public async Task<IReadOnlyList<(JiraIssueContext Issue, JiraIssueRef? GrandParent)>> SearchWithContextAsync(
+        string jql, int maxResults, CancellationToken ct)
+    {
+        var issues = await SearchContextAsync(jql, maxResults, ct);
+
+        var parentKeys = issues.Where(i => i.Parent is not null).Select(i => i.Parent!.Key).Distinct().ToList();
+        var grandParents = new Dictionary<string, JiraIssueRef?>();
+        if (parentKeys.Count > 0)
+        {
+            var parents = await SearchContextAsync($"key in ({string.Join(',', parentKeys)})", parentKeys.Count, ct);
+            foreach (var parent in parents) grandParents[parent.Key] = parent.Parent;
+        }
+
+        return issues
+            .Select(i => (i, i.Parent is null ? null : grandParents.GetValueOrDefault(i.Parent.Key)))
+            .ToList();
+    }
+
+    private async Task<IReadOnlyList<JiraIssueContext>> SearchContextAsync(string jql, int maxResults, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var response = await client.PostAsJsonAsync("rest/api/3/search/jql", new
+        {
+            jql,
+            maxResults,
+            fields = new[] { "summary", "status", "issuetype", "assignee", "parent" },
+        }, ct);
+        await EnsureSuccessAsync(response, ct);
+        var payload = await response.Content.ReadFromJsonAsync<ContextSearchResponse>(cancellationToken: ct)
+            ?? new ContextSearchResponse([]);
+
+        return payload.Issues
+            .Select(i => new JiraIssueContext(
+                i.Key, i.Fields.Summary, i.Fields.Status?.Name, i.Fields.Issuetype?.Name, i.Fields.Assignee?.DisplayName,
+                i.Fields.Parent is null ? null : new JiraIssueRef(i.Fields.Parent.Key, i.Fields.Parent.Fields?.Summary, i.Fields.Parent.Fields?.Issuetype?.Name)))
+            .ToList();
+    }
+
     public async Task<string> GetMyAccountIdAsync(CancellationToken ct)
     {
         using var client = CreateClient();
@@ -202,6 +275,166 @@ public class JiraClient(IHttpClientFactory httpClientFactory, JiraRequestContext
             .ToList();
     }
 
+    // Issues con estado (y su categoría: new = pendiente, indeterminate = en curso, done = terminado), tipo,
+    // padre y tiempos. Base de la sincronización de estados de la semana.
+    public async Task<IReadOnlyList<JiraWorkItem>> GetWorkItemsAsync(string jql, int maxResults, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var response = await client.PostAsJsonAsync("rest/api/3/search/jql", new
+        {
+            jql,
+            maxResults,
+            fields = new[] { "summary", "status", "issuetype", "parent", "timetracking" },
+        }, ct);
+        await EnsureSuccessAsync(response, ct);
+        var payload = await response.Content.ReadFromJsonAsync<WorkItemSearchResponse>(cancellationToken: ct)
+            ?? new WorkItemSearchResponse([]);
+
+        return payload.Issues
+            .Select(i => new JiraWorkItem(
+                i.Key, i.Fields.Summary, i.Fields.Status?.Name, i.Fields.Status?.StatusCategory?.Key, i.Fields.Issuetype?.Name,
+                i.Fields.Parent is null ? null : new JiraIssueRef(i.Fields.Parent.Key, i.Fields.Parent.Fields?.Summary, i.Fields.Parent.Fields?.Issuetype?.Name),
+                i.Fields.Timetracking?.OriginalEstimateSeconds ?? 0, i.Fields.Timetracking?.TimeSpentSeconds ?? 0))
+            .ToList();
+    }
+
+    // Minutos cargados por el usuario actual en un rango, por issue (una búsqueda JQL + los worklogs de cada issue).
+    public async Task<Dictionary<string, int>> GetMyLoggedMinutesByIssueAsync(DateOnly from, DateOnly to, CancellationToken ct)
+    {
+        var myAccountId = await GetMyAccountIdAsync(ct);
+        var jql = $"worklogAuthor = currentUser() AND worklogDate >= \"{from:yyyy-MM-dd}\" AND worklogDate <= \"{to:yyyy-MM-dd}\"";
+        var issues = await SearchIssuesAsync(jql, 200, ct);
+
+        var minutesByIssue = new Dictionary<string, int>();
+        foreach (var issue in issues)
+        {
+            foreach (var worklog in await GetIssueWorklogsAsync(issue.Key, ct))
+            {
+                if (worklog.AuthorAccountId != myAccountId || worklog.Started is null || worklog.Started.Length < 10) continue;
+                if (!DateOnly.TryParseExact(worklog.Started[..10], "yyyy-MM-dd", out var day) || day < from || day > to) continue;
+                minutesByIssue[issue.Key] = minutesByIssue.GetValueOrDefault(issue.Key) + (int)(worklog.TimeSpentSeconds / 60);
+            }
+        }
+        return minutesByIssue;
+    }
+
+    // El campo Sprint es custom (el id cambia en cada sitio, p. ej. customfield_10020): se busca por su tipo una vez y se recuerda.
+    private static readonly Dictionary<string, string> SprintFieldBySite = [];
+
+    private async Task<string> GetSprintFieldIdAsync(CancellationToken ct)
+    {
+        lock (SprintFieldBySite)
+            if (SprintFieldBySite.TryGetValue(requestContext.SiteUrl, out var cached)) return cached;
+
+        using var client = CreateClient();
+        var response = await client.GetAsync("rest/api/3/field", ct);
+        await EnsureSuccessAsync(response, ct);
+        var fields = await response.Content.ReadFromJsonAsync<List<FieldValue>>(cancellationToken: ct) ?? [];
+        var id = fields.FirstOrDefault(f => f.Schema?.Custom == "com.pyxis.greenhopper.jira:gh-sprint")?.Id
+            ?? throw new InvalidOperationException("Jira no tiene el campo Sprint (¿el proyecto usa tableros Scrum?).");
+        lock (SprintFieldBySite) SprintFieldBySite[requestContext.SiteUrl] = id;
+        return id;
+    }
+
+    public async Task<IReadOnlyList<JiraSprintItem>> GetSprintItemsAsync(string jql, int maxResults, CancellationToken ct)
+    {
+        var sprintField = await GetSprintFieldIdAsync(ct);
+        using var client = CreateClient();
+        var response = await client.PostAsJsonAsync("rest/api/3/search/jql", new
+        {
+            jql,
+            maxResults,
+            fields = new[] { "summary", "status", "issuetype", "parent", "assignee", "aggregatetimeoriginalestimate", "aggregatetimespent", sprintField },
+        }, ct);
+        await EnsureSuccessAsync(response, ct);
+        using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+
+        var items = new List<JiraSprintItem>();
+        if (!document.RootElement.TryGetProperty("issues", out var issues)) return items;
+        foreach (var issue in issues.EnumerateArray())
+        {
+            var f = issue.GetProperty("fields");
+            var parent = Obj(f, "parent");
+            var parentFields = parent is null ? null : Obj(parent.Value, "fields");
+            var assignee = Obj(f, "assignee");
+            var status = Obj(f, "status");
+            var category = status is null ? null : Obj(status.Value, "statusCategory");
+            var type = Obj(f, "issuetype");
+            var parentType = parentFields is null ? null : Obj(parentFields.Value, "issuetype");
+            items.Add(new JiraSprintItem(
+                issue.GetProperty("key").GetString()!,
+                Str(f, "summary") ?? "",
+                status is null ? null : Str(status.Value, "name"),
+                category is null ? null : Str(category.Value, "key"),
+                type is null ? null : Str(type.Value, "name"),
+                type is not null && type.Value.TryGetProperty("subtask", out var isSubtask) && isSubtask.ValueKind == JsonValueKind.True,
+                parent is null ? null : new JiraIssueRef(Str(parent.Value, "key")!,
+                    parentFields is null ? null : Str(parentFields.Value, "summary"),
+                    parentType is null ? null : Str(parentType.Value, "name")),
+                assignee is null ? null : Str(assignee.Value, "accountId"),
+                assignee is null ? null : Str(assignee.Value, "displayName"),
+                Long(f, "aggregatetimeoriginalestimate"),
+                Long(f, "aggregatetimespent"),
+                ParseSprints(f, sprintField)));
+        }
+        return items;
+    }
+
+    private static IReadOnlyList<JiraSprint> ParseSprints(JsonElement fields, string sprintField)
+    {
+        if (!fields.TryGetProperty(sprintField, out var value) || value.ValueKind != JsonValueKind.Array) return [];
+        return value.EnumerateArray()
+            .Where(s => s.ValueKind == JsonValueKind.Object)
+            .Select(s => new JiraSprint(
+                s.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number ? id.GetInt64() : 0,
+                Str(s, "name") ?? "",
+                Str(s, "state") ?? "",
+                Day(Str(s, "startDate")),
+                Day(Str(s, "endDate"))))
+            .ToList();
+    }
+
+    private static DateOnly? Day(string? iso) =>
+        iso is { Length: >= 10 } && DateOnly.TryParseExact(iso[..10], "yyyy-MM-dd", out var day) ? day : null;
+
+    private static JsonElement? Obj(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Object ? v : null;
+
+    private static string? Str(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static long Long(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0;
+
+    public async Task<IReadOnlyList<JiraTransition>> GetTransitionsAsync(string issueKey, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var response = await client.GetAsync($"rest/api/3/issue/{Uri.EscapeDataString(issueKey)}/transitions", ct);
+        await EnsureSuccessAsync(response, ct);
+        var payload = await response.Content.ReadFromJsonAsync<TransitionsResponse>(cancellationToken: ct)
+            ?? new TransitionsResponse([]);
+
+        return payload.Transitions
+            .Select(t => new JiraTransition(t.Id, t.Name, t.To?.Name, t.To?.StatusCategory?.Key))
+            .ToList();
+    }
+
+    public async Task TransitionAsync(string issueKey, string transitionId, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var response = await client.PostAsJsonAsync(
+            $"rest/api/3/issue/{Uri.EscapeDataString(issueKey)}/transitions", new { transition = new { id = transitionId } }, ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task SetOriginalEstimateAsync(string issueKey, string estimate, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var response = await client.PutAsJsonAsync(
+            $"rest/api/3/issue/{Uri.EscapeDataString(issueKey)}", new { fields = new { timetracking = new { originalEstimate = estimate } } }, ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
     private static object? BuildAdfDoc(string? text) =>
         string.IsNullOrWhiteSpace(text)
             ? null
@@ -246,7 +479,18 @@ public class JiraClient(IHttpClientFactory httpClientFactory, JiraRequestContext
     private record SearchResponse(IReadOnlyList<SearchIssue> Issues);
     private record SearchIssue(string Key, SearchIssueFields Fields);
     private record SearchIssueFields(string Summary, SearchIssueStatus? Status, SearchIssueProject? Project);
-    private record SearchIssueStatus(string Name);
+    private record SearchIssueStatus(string Name, [property: JsonPropertyName("statusCategory")] StatusCategoryValue? StatusCategory = null);
+    private record StatusCategoryValue([property: JsonPropertyName("key")] string Key);
+
+    private record WorkItemSearchResponse(IReadOnlyList<WorkItemIssue> Issues);
+    private record WorkItemIssue(string Key, WorkItemFields Fields);
+    private record WorkItemFields(string Summary, SearchIssueStatus? Status, SubtaskIssueType? Issuetype, ContextParent? Parent, TimetrackingValue? Timetracking);
+    private record TimetrackingValue(
+        [property: JsonPropertyName("originalEstimateSeconds")] long? OriginalEstimateSeconds,
+        [property: JsonPropertyName("timeSpentSeconds")] long? TimeSpentSeconds);
+
+    private record TransitionsResponse(IReadOnlyList<TransitionValue> Transitions);
+    private record TransitionValue(string Id, string Name, SearchIssueStatus? To);
     private record SearchIssueProject(string Key);
 
     private record ProjectSearchResponse(IReadOnlyList<ProjectValue> Values);
@@ -260,6 +504,11 @@ public class JiraClient(IHttpClientFactory httpClientFactory, JiraRequestContext
         [property: JsonPropertyName("comment")] JsonElement? Comment,
         [property: JsonPropertyName("author")] WorklogAuthor? Author);
     private record WorklogAuthor([property: JsonPropertyName("accountId")] string AccountId);
+
+    private record FieldValue(
+        [property: JsonPropertyName("id")] string Id,
+        [property: JsonPropertyName("schema")] FieldSchema? Schema);
+    private record FieldSchema([property: JsonPropertyName("custom")] string? Custom);
 
     private record MyselfResponse([property: JsonPropertyName("accountId")] string AccountId);
 
@@ -279,4 +528,11 @@ public class JiraClient(IHttpClientFactory httpClientFactory, JiraRequestContext
     private record SubtaskValue(string Key, SubtaskFields Fields);
     private record SubtaskFields(string Summary, SearchIssueStatus? Status, SubtaskIssueType? Issuetype);
     private record SubtaskIssueType(string Name);
+
+    private record ContextSearchResponse(IReadOnlyList<ContextIssue> Issues);
+    private record ContextIssue(string Key, ContextFields Fields);
+    private record ContextFields(string Summary, SearchIssueStatus? Status, SubtaskIssueType? Issuetype, ContextUser? Assignee, ContextParent? Parent);
+    private record ContextUser(string? DisplayName);
+    private record ContextParent(string Key, ContextParentFields? Fields);
+    private record ContextParentFields(string? Summary, SubtaskIssueType? Issuetype);
 }
