@@ -2,11 +2,12 @@ using System.ComponentModel;
 using System.Text.Json;
 using ModelContextProtocol.Server;
 using UpJira.McpServer.Jira;
+using UpJira.McpServer.Tracking;
 
 namespace UpJira.McpServer.Tools;
 
 [McpServerToolType]
-public class JiraTools(JiraClient jira)
+public class JiraTools(JiraClient jira, TrackingStore store)
 {
     // El SDK de MCP sanitiza cualquier excepción que se escape de un método de tool y la reemplaza
     // por un mensaje genérico ("An error occurred invoking '...'") antes de que llegue a Claude —
@@ -78,6 +79,17 @@ public class JiraTools(JiraClient jira)
             : new DateTimeOffset(DateOnly.ParseExact(date, "yyyy-MM-dd").ToDateTime(TimeOnly.FromDateTime(nowArgentina.DateTime)), ArgentinaOffset);
 
         await jira.LogWorkAsync(issueKey, timeSpent, comment, started, ct);
+        try
+        {
+            // Actualiza las horas del día que muestra el widget de notas (no hace falta que falle la carga si no).
+            var day = DateOnly.FromDateTime(started.DateTime);
+            var minutes = await jira.GetMyLoggedMinutesByDayAsync(day, day, ct);
+            store.SetJiraMinutes(new Dictionary<DateOnly, int> { [day] = minutes.GetValueOrDefault(day) });
+        }
+        catch
+        {
+            // Solo afecta lo que muestra el widget; se corrige en el próximo weekly_hours.
+        }
         return new { ok = true, issueKey, timeSpent, date = started.ToString("yyyy-MM-dd") };
     });
 
@@ -191,5 +203,5 @@ public class JiraTools(JiraClient jira)
     private static bool LooksLikeJql(string query) =>
         query.Contains('=') || query.Contains(" AND ", StringComparison.OrdinalIgnoreCase) || query.Contains(" ORDER BY ", StringComparison.OrdinalIgnoreCase);
 
-    private static string EscapeJql(string text) => text.Replace("\"", "\\\"");
+    internal static string EscapeJql(string text) => text.Replace("\"", "\\\"");
 }

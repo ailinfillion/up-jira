@@ -1,0 +1,38 @@
+<Application x:Class="UpJira.Widget.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:UpJira.Widget"
+             StartupUri="MainWindow.xaml">
+    <Application.Resources>
+        <x:Static x:Key="Paper" Member="local:Palette.Paper"/>
+        <x:Static x:Key="Ink" Member="local:Palette.Ink"/>
+        <x:Static x:Key="Muted" Member="local:Palette.Muted"/>
+        <x:Static x:Key="Rule" Member="local:Palette.Rule"/>
+        <x:Static x:Key="Accent" Member="local:Palette.Accent"/>
+        <x:Static x:Key="Ok" Member="local:Palette.Ok"/>
+        <x:Static x:Key="Warn" Member="local:Palette.Warn"/>
+
+        <Style x:Key="FlatButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="6,2"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="#22000000"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Application.Resources>
+</Application>
